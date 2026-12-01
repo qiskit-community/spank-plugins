@@ -241,24 +241,34 @@ static bool _job_has_batch_script(uint32_t job_id, bool *has_batch) {
 }
 
 /*
- * @function _qpu_inherited_from_parent
- *
- * Returns true if the step environment already carries QPU resources
- * acquired by an enclosing step (batch step, or salloc's interactive step).
+ * Name of the variable that marks QPU resources acquired by a step of this
+ * job. Its value is "<job_id>:<--qpu value>". It starts with "SLURM" because
+ * srun exports SLURM* variables to the step even with --export=NONE.
+ * It is used only for this decision, never as job output, so a value left
+ * over from another job or set by the user is not taken for this job's
+ * acquisition unless it names this job.
  */
-static bool _qpu_inherited_from_parent(spank_t spank_ctxt) {
-    static const char key[] = "QRMI_JOB_QPU_RESOURCES=";
-    const size_t keylen = sizeof(key) - 1;
+#define QRMI_ACQUIRED_MARKER "SLURM_QRMI_ACQUIRED"
+
+/*
+ * @function _job_env_get
+ *
+ * Returns the value of the variable `name` in the step environment
+ * (S_JOB_ENV), or NULL if it is not set or empty.
+ */
+static const char *_job_env_get(spank_t spank_ctxt, const char *name) {
+    const size_t namelen = strlen(name);
     char **job_env = NULL;
     if (spank_get_item(spank_ctxt, S_JOB_ENV, &job_env) != ESPANK_SUCCESS || job_env == NULL) {
-        return false;
+        return NULL;
     }
     for (int i = 0; job_env[i] != NULL; i++) {
-        if (strncmp(job_env[i], key, keylen) == 0 && job_env[i][keylen] != '\0') {
-            return true;
+        if (strncmp(job_env[i], name, namelen) == 0 && job_env[i][namelen] == '=' &&
+            job_env[i][namelen + 1] != '\0') {
+            return &job_env[i][namelen + 1];
         }
     }
-    return false;
+    return NULL;
 }
 
 /*
@@ -299,33 +309,71 @@ int slurm_spank_init_post_opt(spank_t spank_ctxt, int argc, char **argv) {
      *    batch script inherit the resources through the environment.
      *  - extern step: never.
      *  - other steps (srun --pty, salloc's interactive step, srun under
-     *    salloc): skip if the job has a batch step or the resources were
-     *    inherited from an enclosing step; otherwise acquire, but only for
-     *    single-node steps, because slurmstepd on each node would acquire
-     *    its own resources and the token cannot be shared across nodes.
+     *    salloc): if a step of this job already acquired the resources
+     *    (QRMI_ACQUIRED_MARKER names this job), skip; fail if --qpu differs
+     *    from the acquired one, or if the QRMI variables were not exported to
+     *    this step. Otherwise acquire, but only for single-node steps,
+     *    because slurmstepd on each node would acquire its own resources and
+     *    the token cannot be shared across nodes.
      */
+    uint32_t job_id;
+    if (spank_get_item(spank_ctxt, S_JOB_ID, &job_id) != ESPANK_SUCCESS) {
+        slurm_qrmi_error("%s, unable to get job ID", plugin_name);
+        g_init_post_opt_failed = true;
+        return SLURM_SUCCESS;
+    }
+    char job_id_prefix[16];
+    snprintf(job_id_prefix, sizeof(job_id_prefix), "%u:", job_id);
+
     if (spank_get_item(spank_ctxt, S_JOB_STEPID, &job_stepid) == ESPANK_SUCCESS) {
         slurm_debug("%s, job_stepid = %x", plugin_name, job_stepid);
         if (job_stepid == SLURM_EXTERN_CONT) {
             return SLURM_SUCCESS;
         }
         if (job_stepid != SLURM_BATCH_SCRIPT) {
-            if (_qpu_inherited_from_parent(spank_ctxt)) {
+            const char *marker = _job_env_get(spank_ctxt, QRMI_ACQUIRED_MARKER);
+            if (marker != NULL &&
+                strncmp(marker, job_id_prefix, strlen(job_id_prefix)) == 0) {
+                const char *acquired_qpus = marker + strlen(job_id_prefix);
+                if (strcmp(acquired_qpus, g_qpu_names_opt) != 0) {
+                    slurm_qrmi_error("%s, --qpu=%s differs from the QPU resources already "
+                                     "acquired for this job (%s).", plugin_name,
+                                     g_qpu_names_opt, acquired_qpus);
+                    g_init_post_opt_failed = true;
+                    return SLURM_SUCCESS;
+                }
+                if (_job_env_get(spank_ctxt, "QRMI_JOB_QPU_RESOURCES") == NULL) {
+                    slurm_qrmi_error("%s, QPU resources of this job were not exported to "
+                                     "this step. --qpu does not support --export=NONE or an "
+                                     "--export list without the QRMI variables. Use srun "
+                                     "--export=ALL (note: sbatch --export=NONE makes srun "
+                                     "default to --export=NONE).", plugin_name);
+                    g_init_post_opt_failed = true;
+                    return SLURM_SUCCESS;
+                }
                 slurm_debug("%s, QPU resources inherited from parent step", plugin_name);
                 return SLURM_SUCCESS;
             }
+            if (marker != NULL) {
+                slurm_debug("%s, ignoring %s=%s of another job", plugin_name,
+                            QRMI_ACQUIRED_MARKER, marker);
+            }
 
-            uint32_t step_job_id = 0;
             bool has_batch = false;
-            if (spank_get_item(spank_ctxt, S_JOB_ID, &step_job_id) != ESPANK_SUCCESS ||
-                !_job_has_batch_script(step_job_id, &has_batch)) {
+            if (!_job_has_batch_script(job_id, &has_batch)) {
                 slurm_qrmi_error("%s, unable to load job info from slurmctld", plugin_name);
                 g_init_post_opt_failed = true;
                 return SLURM_SUCCESS;
             }
             if (has_batch) {
-                /* e.g. srun --export=NONE inside a batch script */
-                slurm_debug("%s, step of a batch job, skip acquisition", plugin_name);
+                /*
+                 * In a batch job only the batch step acquires. Either it did
+                 * not (sbatch without --qpu), or its marker was unset.
+                 */
+                slurm_qrmi_error("%s, no QPU resources acquired by the batch step are "
+                                 "visible in this step (%s is not set). Submit the job "
+                                 "with sbatch --qpu.", plugin_name, QRMI_ACQUIRED_MARKER);
+                g_init_post_opt_failed = true;
                 return SLURM_SUCCESS;
             }
 
@@ -408,12 +456,6 @@ int slurm_spank_init_post_opt(spank_t spank_ctxt, int argc, char **argv) {
     spank_setenv(spank_ctxt, "QRMI_JOB_UID", uid_str, OVERWRITE);
     setenv("QRMI_JOB_UID", uid_str, OVERWRITE);
 
-    uint32_t job_id;
-    if (spank_get_item(spank_ctxt, S_JOB_ID, &job_id) != ESPANK_SUCCESS) {
-        slurm_qrmi_error("%s, unable to get job ID", plugin_name);
-        g_init_post_opt_failed = true;
-        return SLURM_SUCCESS;
-    }
     char id_str[12];
     snprintf(id_str, sizeof(id_str), "%u", job_id);
     spank_setenv(spank_ctxt, "QRMI_JOB_ID", id_str, OVERWRITE);
@@ -583,6 +625,20 @@ int slurm_spank_init_post_opt(spank_t spank_ctxt, int argc, char **argv) {
     slurm_debug("%s: setenv(%s, %s)", plugin_name, "SLURM_JOB_QPU_TYPES", qpu_types_envvar.buffer);
     strbuf_free(&qpu_resources_envvar);
     strbuf_free(&qpu_types_envvar);
+
+    /* Mark the acquisition for later steps of this job. */
+    size_t marker_len = strlen(job_id_prefix) + strlen(g_qpu_names_opt) + 1;
+    char *marker_value = malloc(marker_len);
+    if (marker_value == NULL) {
+        slurm_qrmi_error("%s, Failed to allocate buffer with length = %zu", plugin_name,
+                         marker_len);
+        g_init_post_opt_failed = true;
+        return SLURM_SUCCESS;
+    }
+    snprintf(marker_value, marker_len, "%s%s", job_id_prefix, g_qpu_names_opt);
+    spank_setenv(spank_ctxt, QRMI_ACQUIRED_MARKER, marker_value, OVERWRITE);
+    slurm_debug("%s: setenv(%s, %s)", plugin_name, QRMI_ACQUIRED_MARKER, marker_value);
+    free(marker_value);
 
     SPANK_DEBUG_LEAVE();
 

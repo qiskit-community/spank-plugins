@@ -560,9 +560,13 @@ int slurm_spank_init_post_opt(spank_t spank_ctxt, int argc, char **argv) {
                                                "QRMI_JOB_ACQUISITION_TOKEN");
             slurm_debug("%s: setenv(%s, %s)", plugin_name, keybuf.buffer,
                         acquired->acquisition_token);
-            setenv(keybuf.buffer, acquired->acquisition_token, KEEP_IF_EXISTS);
+            /*
+             * Always overwrite: a token left in the job environment (e.g. by
+             * another job) must not hide the one acquired here.
+             */
+            setenv(keybuf.buffer, acquired->acquisition_token, OVERWRITE);
             spank_setenv(spank_ctxt, keybuf.buffer, acquired->acquisition_token,
-                         KEEP_IF_EXISTS);
+                         OVERWRITE);
         } else {
             /*
              * Fail the whole job instead of running it with a subset of the

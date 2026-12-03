@@ -83,6 +83,7 @@ static void _acquired_resource_destroy(void *object);
 static qpu_resource_t *_acquire_qpu(spank_t spank_ctxt, char *name, QrmiResourceType type);
 static void _release_qpu(qpu_resource_t *res);
 static void slurm_qrmi_error(const char *format, ...);
+static const char *_qrmi_last_error_copy(char *buf, size_t buflen);
 static qrmi_error_t *_qrmi_error_create(char* message);
 static void _qrmi_error_destroy(void *object);
 #if defined(QRMI_HAS_LOG_CALLBACK)
@@ -164,6 +165,27 @@ static void slurm_qrmi_error(const char *format, ...) {
         slurm_list_append(g_init_post_opt_errors, qrmi_err);
     }
     slurm_error("%s", buf);
+}
+
+/*
+ * @function _qrmi_last_error_copy
+ *
+ * Copies the most recent QRMI error message into `buf` and releases the
+ * string returned by qrmi_get_last_error() with qrmi_string_free().
+ * The caller owns the string returned by qrmi_get_last_error(), so passing
+ * it directly to a printf-style function leaks memory.
+ *
+ * Returns `buf`. If no error has been recorded, a placeholder text is stored.
+ */
+static const char *_qrmi_last_error_copy(char *buf, size_t buflen) {
+    char *last_error = qrmi_get_last_error();
+    if (last_error == NULL) {
+        snprintf(buf, buflen, "(no error detail)");
+        return buf;
+    }
+    snprintf(buf, buflen, "%s", last_error);
+    qrmi_string_free(last_error);
+    return buf;
 }
 
 /*
@@ -468,8 +490,9 @@ int slurm_spank_init_post_opt(spank_t spank_ctxt, int argc, char **argv) {
 
     QrmiConfig *cnf = qrmi_config_load(argv[0]);
     if (cnf == NULL) {
+        char errbuf[MAX_ERROR_STRLEN+1];
         slurm_qrmi_error("%s, Failed to load QRMI config file(%s). %s",
-                    plugin_name, argv[0], qrmi_get_last_error());
+                    plugin_name, argv[0], _qrmi_last_error_copy(errbuf, sizeof(errbuf)));
         g_init_post_opt_failed = true;
         return SLURM_SUCCESS;
     }
@@ -992,12 +1015,13 @@ static qpu_resource_t *_acquire_qpu(spank_t spank_ctxt, char *name, QrmiResource
     char *acquisition_token = NULL;
     bool is_accessible = false;
     QrmiReturnCode rc;
+    char errbuf[MAX_ERROR_STRLEN+1];
     UNUSED_PARAM(spank_ctxt);
 
     void *qrmi = qrmi_resource_new(name, type);
     if (qrmi == NULL) {
         slurm_qrmi_error("%s, Failed to create a QRMI instance, %s",
-                         plugin_name, qrmi_get_last_error());
+                         plugin_name, _qrmi_last_error_copy(errbuf, sizeof(errbuf)));
         return NULL;
     }
 
@@ -1005,17 +1029,19 @@ static qpu_resource_t *_acquire_qpu(spank_t spank_ctxt, char *name, QrmiResource
     rc = qrmi_resource_is_accessible(qrmi, &is_accessible);
     if ((rc != QRMI_RETURN_CODE_SUCCESS) || (is_accessible == false)) {
         slurm_qrmi_error("%s, %s is not accessible. %s",
-                         plugin_name, name, qrmi_get_last_error());
+                         plugin_name, name, _qrmi_last_error_copy(errbuf, sizeof(errbuf)));
         qrmi_resource_free(qrmi);
         return NULL;
     }
     rc = qrmi_resource_acquire(qrmi, &acquisition_token);
-    qrmi_resource_free(qrmi);
     if ((rc != QRMI_RETURN_CODE_SUCCESS) || (acquisition_token == NULL)) {
+        /* Retrieve the error before qrmi_resource_free() can overwrite it. */
         slurm_qrmi_error("%s, resource acquisition failed: %s. %s",
-                         plugin_name, name, qrmi_get_last_error());
+                         plugin_name, name, _qrmi_last_error_copy(errbuf, sizeof(errbuf)));
+        qrmi_resource_free(qrmi);
         return NULL;
     }
+    qrmi_resource_free(qrmi);
 
     slurm_debug("%s, acquisition_token: %s(%s)", plugin_name, acquisition_token, name);
     qpu_resource_t *res = _acquired_resource_create(name, type, acquisition_token);
@@ -1033,6 +1059,7 @@ static qpu_resource_t *_acquire_qpu(spank_t spank_ctxt, char *name, QrmiResource
  */
 static void _release_qpu(qpu_resource_t *res) {
     QrmiReturnCode rc;
+    char errbuf[MAX_ERROR_STRLEN+1];
 
     if (res == NULL) {
         return;
@@ -1042,14 +1069,14 @@ static void _release_qpu(qpu_resource_t *res) {
     void *qrmi = qrmi_resource_new(res->name, res->type);
     if (qrmi == NULL) {
         slurm_error("%s, Failed to create a QRMI instance, %s",
-                    plugin_name, qrmi_get_last_error());
+                    plugin_name, _qrmi_last_error_copy(errbuf, sizeof(errbuf)));
         return;
     }
     rc = qrmi_resource_release(qrmi, res->acquisition_token);
     if (rc != QRMI_RETURN_CODE_SUCCESS) {
         slurm_error("%s, Failed to release acquired resource: name(%s), type(%d), token(%s), %s",
                     plugin_name, res->name, res->type, res->acquisition_token,
-                    qrmi_get_last_error());
+                    _qrmi_last_error_copy(errbuf, sizeof(errbuf)));
     }
     /* allocated with strdup() in _acquired_resource_create() */
     free(res->acquisition_token);

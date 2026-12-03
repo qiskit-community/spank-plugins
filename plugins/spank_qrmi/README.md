@@ -5,7 +5,7 @@ This is a [SPANK plugin](https://slurm.schedmd.com/spank.html) that configures a
 ## Prerequisites
 
 * Compilation requires the following tools:
-  * Rust compiler 1.86 or above [Link](https://www.rust-lang.org/tools/install)
+  * Rust toolchain [1.91](https://github.com/qiskit-community/qrmi/blob/main/rust-toolchain.toml) to build QRMI library.
   * A C compiler: for example, GCC(gcc) on Linux and Clang(clang-tools-extra) for Rust unknown targets/cross compilations. QRMI and its Spank plugin are compatible with a compiler conforming to the C11 standard.
   * make/cmake (make/cmake RPM for RHEL compatible OS)
   * Slurm header files(slurm/slurm.h etc.) must be available on your host
@@ -82,10 +82,6 @@ If a resource given with `--qpu` is not defined in the qrmi_config.json file, or
 
 If the user sets the necessary environment variables for job execution themselves, it is not required to specify them in this file. In this case, the environment property will be `{}`.
 
-
-> [!NOTE]
-> If you are using a QPU resource with the resource type `ibm-quantum-compute-service`, use an account that supports [opening a session](https://quantum.cloud.ibm.com/docs/en/guides/run-jobs-session#open-a-session), such as a Premium plan.
-> If you are using an account that does not support opening a session, such as an Open plan account, add `QRMI_IBM_QCS_SESSION_MODE="batch"` to the environment variable list in qrmi_config.json as workaround:
 
 > [!NOTE]
 > If you are using a QPU resource with the resource type `ibm-quantum-compute-service`, use an account that supports [opening a session](https://quantum.cloud.ibm.com/docs/en/guides/run-jobs-session#open-a-session), such as a Premium plan.

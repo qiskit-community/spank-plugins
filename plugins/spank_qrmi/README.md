@@ -77,8 +77,14 @@ The `resources` array contains a set of available Quantum Resources which can be
 | name | Quantum resource name. e.g. Quantum backend name. |
 | type | Resource type (`ibm-quantum-system`, `ibm-quantum-compute-service`, `pasqal-cloud`, `pasqal-local`, `iqm-server` and `alice-bob-felis`) |
 | environment | A set of environment variables to work with QRMI. Current implementations assume API endpoint and credentials are specified via environment variable setting. |
+| immutable_keys | Optional list of keys that users cannot override. Every listed key must have a value in `environment`, otherwise the configuration fails to load. |
 
 If a resource given with `--qpu` is not defined in the qrmi_config.json file, or acquiring it fails, the job fails with that error; it does not run with the remaining resources. Resources acquired before the failure are released when the job step exits.
+
+For keys listed in `immutable_keys`, the value from this file always wins in the plugin process (QRMI acquire/release), even if the user sets `<QPU>_<KEY>` (e.g. `QRMI_SECURITY_PARAM` becomes `<QPU>_QRMI_SECURITY_PARAM`) in the job environment. The guarantee applies to the plugin process only; the job environment may still contain the user's value. Requires a QRMI version that supports `immutable_keys`; building against an older QRMI fails to compile.
+
+> [!WARNING]
+> Matching is on exact key names. Some resource types read alias variables (e.g. `pasqal-local` reads `QRMI_WARDEN_URL` before the deprecated `QRMI_URL`), so lock the canonical name the backend actually reads. Locking only a deprecated alias does not stop a user from setting the canonical one.
 
 If the user sets the necessary environment variables for job execution themselves, it is not required to specify them in this file. In this case, the environment property will be `{}`.
 

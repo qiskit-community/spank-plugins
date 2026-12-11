@@ -294,6 +294,20 @@ static const char *_job_env_get(spank_t spank_ctxt, const char *name) {
 }
 
 /*
+ * @function _is_immutable
+ *
+ * Returns true if `key` is listed in the resource's `immutable_keys`.
+ */
+static bool _is_immutable(const QrmiResourceDef *res, const char *key) {
+    for (size_t i = 0; i < res->immutable_keys.length; i++) {
+        if (strcmp(res->immutable_keys.keys[i], key) == 0) {
+            return true;
+        }
+    }
+    return false;
+}
+
+/*
  * @function slurm_spank_init_post_opt
  *
  * Called at the same point as slurm_spank_init, but after all user options to
@@ -567,7 +581,18 @@ int slurm_spank_init_post_opt(spank_t spank_ctxt, int argc, char **argv) {
              */
             qrmi_buf_envvarname_for_res_create(&keybuf, res->name, envvar.key);
             slurm_debug("%s: setenv(%s, %s)", plugin_name, keybuf.buffer, envvar.value);
-            setenv(keybuf.buffer, envvar.value, KEEP_IF_EXISTS);
+            if (_is_immutable(res, envvar.key)) {
+                /* The site value must win in this process; the job env is untouched. */
+                const char *user_val = getenv(keybuf.buffer);
+                if (user_val != NULL && strcmp(user_val, envvar.value) != 0) {
+                    slurm_debug("%s: overriding existing value for immutable key %s inside "
+                                "plugin process",
+                                plugin_name, keybuf.buffer);
+                }
+                setenv(keybuf.buffer, envvar.value, OVERWRITE);
+            } else {
+                setenv(keybuf.buffer, envvar.value, KEEP_IF_EXISTS);
+            }
             spank_setenv(spank_ctxt, keybuf.buffer, envvar.value, KEEP_IF_EXISTS);
         }
 

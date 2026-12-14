@@ -94,19 +94,78 @@ static void _qrmi_log_to_slurm(const char *level, const char *target, const char
 #endif
 static bool _configure_qrmi_logging(spank_t spank_ctxt);
 
+/* Attribute in `environment_attributes` of qrmi_config.json for a variable whose value must not be logged. */
+#define CREDENTIAL_ATTRIBUTE "credential"
+
+/*
+ * @function _log_value
+ *
+ * Returns `value` as it is written to logs: "<empty>" if it is empty,
+ * "****" if `credential` is true, and `value` itself otherwise.
+ */
+static const char *_log_value(const char *value, bool credential) {
+    if (value == NULL || value[0] == '\0') {
+        return "<empty>";
+    }
+    return credential ? "****" : value;
+}
+
+/*
+ * @function _is_credential
+ *
+ * Returns true if `key`, a variable name in the `<resource_id>_<name>` form
+ * set by this plugin, has the "credential" attribute for one of the
+ * resources in `names`.
+ */
+static bool _is_credential(QrmiConfig *cnf, char **names, size_t num_names, const char *key) {
+    for (size_t i = 0; i < num_names; i++) {
+        size_t len = strlen(names[i]);
+        if (strncmp(key, names[i], len) != 0 || key[len] != '_') {
+            continue;
+        }
+        const char *name = key + len + 1;
+        if (qrmi_config_env_has_attribute(cnf, names[i], name, CREDENTIAL_ATTRIBUTE)) {
+            return true;
+        }
+    }
+    return false;
+}
+
 /*
  * @function _dump_environ
  *
- * Dumps all environment variables set for the current process.
+ * Dumps all environment variables set for the current process, with the
+ * values of credentials (see _is_credential()) masked.
  */
-static void _dump_environ(void) {
+static void _dump_environ(QrmiConfig *cnf) {
     char **s = environ;
     int pid = (int)getpid();
     int uid = (int)getuid();
+    size_t num_names = 0;
+    char **names = NULL;
+
+    if (qrmi_config_resource_names_get(cnf, &num_names, &names) != QRMI_RETURN_CODE_SUCCESS) {
+        num_names = 0;
+        names = NULL;
+    }
 
     slurm_debug("%s(%d, %d): environment variables ---", plugin_name, pid, uid);
     for (; *s; s++) {
-        slurm_debug("%s(%d, %d): %s", plugin_name, pid, uid, *s);
+        const char *eq = strchr(*s, '=');
+        char *key = eq ? strndup(*s, (size_t)(eq - *s)) : NULL;
+        if (key == NULL) {
+            /* Cannot tell what this is; do not risk logging a credential. */
+            slurm_debug("%s(%d, %d): ****", plugin_name, pid, uid);
+            continue;
+        }
+        bool credential = _is_credential(cnf, names, num_names, key);
+        slurm_debug("%s(%d, %d): %s=%s", plugin_name, pid, uid, key,
+                    _log_value(eq + 1, credential));
+        free(key);
+    }
+
+    if (names != NULL) {
+        qrmi_string_array_free(num_names, names);
     }
 }
 
@@ -553,7 +612,11 @@ int slurm_spank_init_post_opt(spank_t spank_ctxt, int argc, char **argv) {
                         return SLURM_SUCCESS;
                     }
                     const char *value = eq + 1;
-                    slurm_debug("%s: putenv(%s, %s)", plugin_name, key, value);
+                    /* key is "<resource_id>_QRMI_..."; attributes use the name without the prefix */
+                    bool credential = qrmi_config_env_has_attribute(
+                        cnf, res->name, key + strlen(res->name) + 1, CREDENTIAL_ATTRIBUTE);
+                    slurm_debug("%s: putenv(%s, %s)", plugin_name, key,
+                                _log_value(value, credential));
                     setenv(key, value, OVERWRITE);
                     free(key);
                 }
@@ -569,12 +632,15 @@ int slurm_spank_init_post_opt(spank_t spank_ctxt, int argc, char **argv) {
             /* set to the current process for subsequent QRMI.acquire() call
              */
             qrmi_buf_envvarname_for_res_create(&keybuf, res->name, envvar.key);
-            slurm_debug("%s: setenv(%s, %s)", plugin_name, keybuf.buffer, envvar.value);
+            bool credential =
+                qrmi_config_env_has_attribute(cnf, res->name, envvar.key, CREDENTIAL_ATTRIBUTE);
+            slurm_debug("%s: setenv(%s, %s)", plugin_name, keybuf.buffer,
+                        _log_value(envvar.value, credential));
             setenv(keybuf.buffer, envvar.value, KEEP_IF_EXISTS);
             spank_setenv(spank_ctxt, keybuf.buffer, envvar.value, KEEP_IF_EXISTS);
         }
 
-        _dump_environ();
+        _dump_environ(cnf);
 
         /*
          * Acquire QPU resource.

@@ -77,6 +77,28 @@ The `resources` array contains a set of available Quantum Resources which can be
 | name | Quantum resource name. e.g. Quantum backend name. |
 | type | Resource type (`ibm-quantum-system`, `ibm-quantum-compute-service`, `pasqal-cloud`, `pasqal-local`, `iqm-server` and `alice-bob-felis`) |
 | environment | A set of environment variables to work with QRMI. Current implementations assume API endpoint and credentials are specified via environment variable setting. |
+| environment_attributes | (Optional) Attributes of environment variables. See [Keeping credentials out of logs](#keeping-credentials-out-of-logs). |
+
+### Keeping credentials out of logs
+
+The plugin writes the environment variables it sets to the Slurm debug log. To have a value written as `****` instead, give the variable the `credential` attribute in `environment_attributes`:
+
+```json
+{
+  "name": "ibm_kingston",
+  "type": "ibm-quantum-compute-service",
+  "environment": {
+    "QRMI_IBM_QCS_IAM_APIKEY": "...",
+    "QRMI_IBM_QCS_SERVICE_CRN": "crn:..."
+  },
+  "environment_attributes": {
+    "QRMI_IBM_QCS_IAM_APIKEY": ["credential"],
+    "QRMI_IBM_QCS_SERVICE_CRN": ["credential"]
+  }
+}
+```
+
+Variable names are written without the `<resource_id>_` prefix. A variable may be listed even if it is not in `environment`, e.g. one that users set in their job environment. Empty values are written as `<empty>`. QRMI versions without this feature ignore `environment_attributes`.
 
 If a resource given with `--qpu` is not defined in the qrmi_config.json file, or acquiring it fails, the job fails with that error; it does not run with the remaining resources. Resources acquired before the failure are released when the job step exits.
 

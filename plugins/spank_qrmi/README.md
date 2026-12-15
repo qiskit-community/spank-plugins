@@ -81,6 +81,9 @@ The `resources` array contains a set of available Quantum Resources which can be
 
 ### Keeping credentials out of logs
 
+> [!NOTE]
+> This requires spank_qrmi to be built against [QRMI 0.29.0](https://github.com/qiskit-community/qrmi/blob/main/docs/migration/v0.29.0_environment_attributes.md) or later. Built against an older QRMI, the plugin still builds and runs, but writes all values in plain text. Older QRMI versions ignore `environment_attributes`, so you can add it to qrmi_config.json before upgrading.
+
 The plugin writes the environment variables it sets to the Slurm debug log. To have a value written as `****` instead, give the variable the `credential` attribute in `environment_attributes`:
 
 ```json

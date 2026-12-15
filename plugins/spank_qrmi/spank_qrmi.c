@@ -34,21 +34,24 @@
 #define QRMI_HAS_LOG_CALLBACK (QRMI_VERSION >= QRMI_VERSION_NUMERIC(0, 20, 0))
 
 /* qrmi_config_env_has_attribute() first shipped in QRMI 0.29.0. */
-/*
- * qrmi_config_env_has_attribute() first shipped in QRMI 0.29.0.
- * Can be overridden with -DQRMI_HAS_ENV_ATTR=0 or 1.
- */
-#ifndef QRMI_HAS_ENV_ATTR
 #define QRMI_HAS_ENV_ATTR (QRMI_VERSION >= QRMI_VERSION_NUMERIC(0, 29, 0))
-#endif
 
+/*
+ * @function _env_is_credential
+ *
+ * Returns true if environment variable `key` of resource `resource_id` has the
+ * "credential" attribute in qrmi_config.json. Always false with older QRMI.
+ */
+static bool _env_is_credential(QrmiConfig *cnf, const char *resource_id, const char *key) {
 #if QRMI_HAS_ENV_ATTR
-#define ENV_HAS_ATTRIBUTE(cnf, resource_id, key, attr) \
-    qrmi_config_env_has_attribute((cnf), (resource_id), (key), (attr))
+    return qrmi_config_env_has_attribute(cnf, resource_id, key, CREDENTIAL_ATTRIBUTE);
 #else
-#define ENV_HAS_ATTRIBUTE(cnf, resource_id, key, attr) \
-    ((void)(cnf), (void)(resource_id), (void)(key), (void)(attr), false)
+    (void)cnf;
+    (void)resource_id;
+    (void)key;
+    return false;
 #endif
+}
 
 /*
  * Build/version marker for spank_qrmi itself, visible via
@@ -141,7 +144,7 @@ static bool _is_credential(QrmiConfig *cnf, char **names, size_t num_names, cons
             continue;
         }
         const char *name = key + len + 1;
-        if (ENV_HAS_ATTRIBUTE(cnf, names[i], name, CREDENTIAL_ATTRIBUTE)) {
+        if (_env_is_credential(cnf, names[i], name, CREDENTIAL_ATTRIBUTE)) {
             return true;
         }
     }
@@ -630,7 +633,7 @@ int slurm_spank_init_post_opt(spank_t spank_ctxt, int argc, char **argv) {
                     }
                     const char *value = eq + 1;
                     /* key is "<resource_id>_QRMI_..."; attributes use the name without the prefix */
-                    bool credential = ENV_HAS_ATTRIBUTE(
+                    bool credential = _env_is_credential(
                         cnf, res->name, key + strlen(res->name) + 1, CREDENTIAL_ATTRIBUTE);
                     slurm_debug("%s: putenv(%s, %s)", plugin_name, key,
                                 _log_value(value, credential));
@@ -650,7 +653,7 @@ int slurm_spank_init_post_opt(spank_t spank_ctxt, int argc, char **argv) {
              */
             qrmi_buf_envvarname_for_res_create(&keybuf, res->name, envvar.key);
             bool credential =
-                ENV_HAS_ATTRIBUTE(cnf, res->name, envvar.key, CREDENTIAL_ATTRIBUTE);
+                _env_is_credential(cnf, res->name, envvar.key, CREDENTIAL_ATTRIBUTE);
             slurm_debug("%s: setenv(%s, %s)", plugin_name, keybuf.buffer,
                         _log_value(envvar.value, credential));
             setenv(keybuf.buffer, envvar.value, KEEP_IF_EXISTS);

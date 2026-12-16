@@ -60,6 +60,29 @@ static bool _env_is_credential(QrmiConfig *cnf, const char *resource_id, const c
 }
 
 /*
+ * Attribute in `environment_attributes` of qrmi_config.json for a variable
+ * that users cannot override from their job environment.
+ */
+#define CONFIG_ONLY_ATTRIBUTE "config_only"
+
+/*
+ * @function _env_is_config_only
+ *
+ * Returns true if environment variable `key` of resource `resource_id` has the
+ * "config_only" attribute in qrmi_config.json. Always false with older QRMI.
+ */
+static bool _env_is_config_only(QrmiConfig *cnf, const char *resource_id, const char *key) {
+#if QRMI_HAS_ENV_ATTR
+    return qrmi_config_env_has_attribute(cnf, resource_id, key, CONFIG_ONLY_ATTRIBUTE);
+#else
+    (void)cnf;
+    (void)resource_id;
+    (void)key;
+    return false;
+#endif
+}
+
+/*
  * Build/version marker for spank_qrmi itself, visible via
  * `strings spank_qrmi.so` or `readelf -p .version_info spank_qrmi.so`
  * without running the plugin. QRMI embeds its own version/git-hash into
@@ -637,6 +660,11 @@ int slurm_spank_init_post_opt(spank_t spank_ctxt, int argc, char **argv) {
                     const char *value = eq + 1;
                     /* key is "<resource_id>_QRMI_..."; attributes use it without the prefix */
                     const char *name = key + strlen(res->name) + 1;
+                    if (_env_is_config_only(cnf, res->name, name)) {
+                        slurm_debug("%s: ignoring user value of config_only %s", plugin_name, key);
+                        free(key);
+                        continue;
+                    }
                     bool credential = _env_is_credential(cnf, res->name, name);
                     slurm_debug("%s: putenv(%s, %s)", plugin_name, key,
                                 _log_value(value, credential));

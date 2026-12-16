@@ -77,7 +77,7 @@ The `resources` array contains a set of available Quantum Resources which can be
 | name | Quantum resource name. e.g. Quantum backend name. |
 | type | Resource type (`ibm-quantum-system`, `ibm-quantum-compute-service`, `pasqal-cloud`, `pasqal-local`, `iqm-server` and `alice-bob-felis`) |
 | environment | A set of environment variables to work with QRMI. Current implementations assume API endpoint and credentials are specified via environment variable setting. |
-| environment_attributes | (Optional) Attributes of environment variables. See [Keeping credentials out of logs](#keeping-credentials-out-of-logs). |
+| environment_attributes | (Optional) Attributes of environment variables. See [Keeping credentials out of logs](#keeping-credentials-out-of-logs) and [Preventing users from overriding a value](#preventing-users-from-overriding-a-value). |
 
 ### Keeping credentials out of logs
 
@@ -102,6 +102,28 @@ The plugin writes the environment variables it sets to the Slurm debug log. To h
 ```
 
 Variable names are written without the `<resource_id>_` prefix. A variable may be listed even if it is not in `environment`, e.g. one that users set in their job environment. Empty values are written as `<empty>`. QRMI versions without this feature ignore `environment_attributes`.
+
+### Preventing users from overriding a value
+
+By default, a value set by the user as `<resource_id>_<KEY>` in the job environment takes precedence over the one in `environment`. To have the value from this file always used by the plugin process (QRMI acquire/release), give the variable the `config_only` attribute:
+
+```json
+{
+  "name": "PASQAL_LOCAL",
+  "type": "pasqal-local",
+  "environment": {
+    "QRMI_WARDEN_URL": "http://localhost:8006"
+  },
+  "environment_attributes": {
+    "QRMI_WARDEN_URL": ["config_only"]
+  }
+}
+```
+
+If the variable has no value in `environment`, the user's value is ignored and the variable stays unset for the plugin process. The guarantee applies to the plugin process only; the job environment keeps the user's value. Like `credential`, it requires QRMI 0.29.0 or later and is ignored otherwise.
+
+> [!WARNING]
+> Matching is on exact key names. Some resource types read alias variables (e.g. `pasqal-local` reads `QRMI_WARDEN_URL` before the deprecated `QRMI_URL`), so mark the canonical name the backend actually reads. Marking only a deprecated alias does not stop a user from setting the canonical one.
 
 If a resource given with `--qpu` is not defined in the qrmi_config.json file, or acquiring it fails, the job fails with that error; it does not run with the remaining resources. Resources acquired before the failure are released when the job step exits.
 

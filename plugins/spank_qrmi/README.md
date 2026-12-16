@@ -125,6 +125,31 @@ If the variable has no value in `environment`, the user's value is ignored and t
 > [!WARNING]
 > Matching is on exact key names. Some resource types read alias variables (e.g. `pasqal-local` reads `QRMI_WARDEN_URL` before the deprecated `QRMI_URL`), so mark the canonical name the backend actually reads. Marking only a deprecated alias does not stop a user from setting the canonical one.
 
+### How environment variables are resolved
+
+The plugin uses each variable in two places: its own process, which calls QRMI acquire/release, and the job environment, which the job script sees. For a variable `<resource_id>_<KEY>`:
+
+| In `environment` | Set by user in job env | Plugin process (default) | Plugin process (`config_only`) | Job environment |
+| ---- | ---- | ---- | ---- | ---- |
+| yes | no | config value | config value | config value |
+| no | yes | user value (1) | unset | user value |
+| yes | yes | user value (1) | config value | user value |
+| no | no | unset | unset | unset |
+
+(1) Only for keys starting with `QRMI_`. Other user variables are not copied into the plugin process.
+
+The plugin always sets the following variables and overwrites any value the user set:
+
+| Variable | Plugin process | Job environment |
+| ---- | ---- | ---- |
+| `<resource_id>_QRMI_JOB_ACQUISITION_TOKEN` | yes | yes |
+| `<resource_id>_QRMI_JOB_TIMEOUT_SECONDS` | no | yes |
+| `QRMI_JOB_ID`, `QRMI_JOB_UID` | yes | yes |
+| `QRMI_JOB_QPU_RESOURCES`, `QRMI_JOB_QPU_TYPES` and their `SLURM_JOB_QPU_*` aliases | no | yes |
+| `--env:` arguments from `plugstack.conf` | yes | yes |
+
+`RUST_LOG` is the exception: the plugin sets it from Slurm's log level only if it is not already set (see [Logging](#logging)).
+
 If a resource given with `--qpu` is not defined in the qrmi_config.json file, or acquiring it fails, the job fails with that error; it does not run with the remaining resources. Resources acquired before the failure are released when the job step exits.
 
 If the user sets the necessary environment variables for job execution themselves, it is not required to specify them in this file. In this case, the environment property will be `{}`.

@@ -661,7 +661,7 @@ int slurm_spank_init_post_opt(spank_t spank_ctxt, int argc, char **argv) {
                     /* key is "<resource_id>_QRMI_..."; attributes use it without the prefix */
                     const char *name = key + strlen(res->name) + 1;
                     if (_env_is_config_only(cnf, res->name, name)) {
-                        slurm_debug("%s: ignoring user value of config_only %s", plugin_name, key);
+                        slurm_info("%s: ignoring user value of config_only %s", plugin_name, key);
                         free(key);
                         continue;
                     }

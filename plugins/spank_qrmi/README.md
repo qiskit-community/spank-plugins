@@ -77,12 +77,21 @@ The `resources` array contains a set of available Quantum Resources which can be
 | name | Quantum resource name. e.g. Quantum backend name. |
 | type | Resource type (`ibm-quantum-system`, `ibm-quantum-compute-service`, `pasqal-cloud`, `pasqal-local`, `iqm-server` and `alice-bob-felis`) |
 | environment | A set of environment variables to work with QRMI. Current implementations assume API endpoint and credentials are specified via environment variable setting. |
-| environment_attributes | (Optional) Attributes of environment variables. See [Keeping credentials out of logs](#keeping-credentials-out-of-logs). |
+| environment_attributes | (Optional) Attributes of environment variables. See [Keeping credentials out of logs](#keeping-credentials-out-of-logs) and [Preventing users from overriding a value](#preventing-users-from-overriding-a-value). |
+
+If a resource given with `--qpu` is not defined in the qrmi_config.json file, or acquiring it fails, the job fails with that error; it does not run with the remaining resources. Resources acquired before the failure are released when the job step exits.
+
+If the user sets the necessary environment variables for job execution themselves, it is not required to specify them in this file. In this case, the environment property will be `{}`.
+
+
+> [!NOTE]
+> If you are using a QPU resource with the resource type `ibm-quantum-compute-service`, use an account that supports [opening a session](https://quantum.cloud.ibm.com/docs/en/guides/run-jobs-session#open-a-session), such as a Premium plan.
+> If you are using an account that does not support opening a session, such as an Open plan account, add `QRMI_IBM_QCS_SESSION_MODE="batch"` to the environment variable list in qrmi_config.json as workaround:
 
 ### Keeping credentials out of logs
 
 > [!NOTE]
-> This requires spank_qrmi to be built against [QRMI 0.29.0](https://github.com/qiskit-community/qrmi/blob/main/docs/migration/v0.29.0_environment_attributes.md) or later. Built against an older QRMI, the plugin still builds and runs, but writes all values in plain text. Older QRMI versions ignore `environment_attributes`, so you can add it to qrmi_config.json before upgrading.
+> This requires spank_qrmi 0.15.0 or later, built against [QRMI 0.29.0](https://github.com/qiskit-community/qrmi/blob/main/docs/migration/v0.29.0_environment_attributes.md) or later. Built against an older QRMI, the plugin still builds and runs, but writes all values in plain text. Older QRMI versions ignore `environment_attributes`, so you can add it to qrmi_config.json before upgrading.
 
 The plugin writes the environment variables it sets to the Slurm debug log. To have a value written as `****` instead, give the variable the `credential` attribute in `environment_attributes`:
 
@@ -103,14 +112,57 @@ The plugin writes the environment variables it sets to the Slurm debug log. To h
 
 Variable names are written without the `<resource_id>_` prefix. A variable may be listed even if it is not in `environment`, e.g. one that users set in their job environment. Empty values are written as `<empty>`. QRMI versions without this feature ignore `environment_attributes`.
 
-If a resource given with `--qpu` is not defined in the qrmi_config.json file, or acquiring it fails, the job fails with that error; it does not run with the remaining resources. Resources acquired before the failure are released when the job step exits.
-
-If the user sets the necessary environment variables for job execution themselves, it is not required to specify them in this file. In this case, the environment property will be `{}`.
-
+### Preventing users from overriding a value
 
 > [!NOTE]
-> If you are using a QPU resource with the resource type `ibm-quantum-compute-service`, use an account that supports [opening a session](https://quantum.cloud.ibm.com/docs/en/guides/run-jobs-session#open-a-session), such as a Premium plan.
-> If you are using an account that does not support opening a session, such as an Open plan account, add `QRMI_IBM_QCS_SESSION_MODE="batch"` to the environment variable list in qrmi_config.json as workaround:
+> This requires spank_qrmi 0.16.0 or later, built against [QRMI 0.29.0](https://github.com/qiskit-community/qrmi/blob/main/docs/migration/v0.29.0_environment_attributes.md) or later. Built against an older QRMI, the plugin still builds and runs, but user values still take precedence over `environment`. Older QRMI versions ignore `environment_attributes`, so you can add it to qrmi_config.json before upgrading.
+
+By default, a value set by the user as `<resource_id>_<KEY>` in the job environment takes precedence over the one in `environment`. To have the value from this file always used by the plugin process (QRMI acquire/release), give the variable the `config_only` attribute:
+
+```json
+{
+  "name": "PASQAL_LOCAL",
+  "type": "pasqal-local",
+  "environment": {
+    "QRMI_WARDEN_URL": "http://localhost:8006"
+  },
+  "environment_attributes": {
+    "QRMI_WARDEN_URL": ["config_only"]
+  }
+}
+```
+
+If the variable has no value in `environment`, the user's value is ignored and the variable stays unset for the plugin process. The guarantee applies to the plugin process only; the job environment keeps the user's value.
+
+> [!WARNING]
+> Matching is on exact key names. Some resource types read alias variables (e.g. `pasqal-local` reads `QRMI_WARDEN_URL` before the deprecated `QRMI_URL`), so mark the canonical name the backend actually reads. Marking only a deprecated alias does not stop a user from setting the canonical one. Marking the canonical name is enough only if it also has a value in `environment`. If it has no value, the backend falls back to the alias, which a user can still set. In that case, either give the canonical name a value or mark its aliases `config_only` as well.
+
+### How environment variables are resolved
+
+The plugin uses each variable in two places: its own process, which calls QRMI acquire/release, and the job environment, which the job script sees. For a variable `<resource_id>_<KEY>`:
+
+| | Not in submission environment | Propagated from submission environment (2) |
+| ---- | ---- | ---- |
+| **In `environment`** | Plugin process: config value<br>Job environment: config value | Plugin process: user value (1), config value if `config_only`<br>Job environment: user value |
+| **Not in `environment`** | Plugin process: unset<br>Job environment: unset | Plugin process: user value (1), unset if `config_only`<br>Job environment: user value |
+
+(1) Only for keys starting with `QRMI_`. Other user variables are not copied into the plugin process.
+
+(2) Set in the shell that ran `sbatch`/`srun` and propagated to the job by Slurm (the default `--export=ALL` behavior).
+
+The plugin always sets the following variables and overwrites any value the user set:
+
+| Variable | Plugin process | Job environment |
+| ---- | ---- | ---- |
+| `<resource_id>_QRMI_JOB_ACQUISITION_TOKEN` | yes | yes |
+| `<resource_id>_QRMI_JOB_TIMEOUT_SECONDS` | no | yes |
+| `QRMI_JOB_ID`, `QRMI_JOB_UID` | yes | yes |
+| `QRMI_JOB_QPU_RESOURCES`, `QRMI_JOB_QPU_TYPES` and their `SLURM_JOB_QPU_*` aliases | no | yes |
+| `--env:` arguments from `plugstack.conf` | yes | yes |
+
+`RUST_LOG` is the exception: the plugin sets it from Slurm's log level only if it is not already set (see [Logging](#logging)).
+
+`--env:` arguments also take precedence over `environment` in `qrmi_config.json`, including keys marked `config_only`. Both are set by the administrator, so `plugstack.conf` can override the config file on a given node. To override a resource variable, use its full name, for example `--env:PASQAL_LOCAL_QRMI_WARDEN_URL=http://localhost:8007`.
 
 ## Installation
 
